@@ -336,7 +336,7 @@ class DiagnosticsActivity : BaseActivity() {
         }
     }
 
-    @Deprecated("framework Activity 没有 ActivityResult API，这里必须用 onActivityResult")
+    @Deprecated("framework Activity has no ActivityResult API; onActivityResult must be used here")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_EXPORT_DIAG || resultCode != Activity.RESULT_OK) return

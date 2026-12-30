@@ -1,0 +1,164 @@
+name: Auto sync upstream and release
+
+# Runs every 6 hours (and on demand). When yuuki324/HideAccessibility has new commits,
+# merges them into this fork (keeping our English README / translated strings on
+# conflicts), builds a signed release APK with the repository signing keystore and
+# publishes a new GitHub release. Only the newest release/tag is kept.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build and release even if upstream has no new commits'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  sync-build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check upstream for new commits
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/yuuki324/HideAccessibility.git 2>/dev/null || true
+          git fetch upstream main --tags --quiet
+          git fetch origin main --tags --quiet
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            if [ "${{ inputs.force }}" = "true" ]; then
+              echo "Upstream already merged, but force=true: building a release anyway."
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Upstream has no new commits; nothing to do."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          UPSTREAM_SHORT=$(git rev-parse --short=8 upstream/main)
+          echo "Merging upstream $UPSTREAM_SHORT (preferring our English files on conflicts)"
+          if ! git merge --no-edit -X ours upstream/main \
+              -m "chore: sync upstream ${UPSTREAM_SHORT}"; then
+            # Resolve any remaining conflicts in favour of the fork's English files.
+            git checkout --ours . 2>/dev/null || true
+            git add -A
+            git -c core.editor=true commit --no-edit \
+              -m "chore: sync upstream ${UPSTREAM_SHORT}"
+          fi
+          git push origin HEAD:main
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.changed == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore signing keystore
+        if: steps.check.outputs.changed == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is not set; refusing to publish an unsigned release."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.p12"
+          ls -l "$GITHUB_WORKSPACE/release.p12"
+
+      - name: Set up Gradle
+        if: steps.check.outputs.changed == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute release tag
+        if: steps.check.outputs.changed == 'true'
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(git describe --tags --abbrev=0 --exclude='*-en.*' HEAD 2>/dev/null || echo "v0.0.0")
+          LAST=$(git tag -l "${BASE}-en.*" --sort=-v:refname | head -1 || true)
+          if [ -z "$LAST" ]; then
+            N=1
+          else
+            N=$(( ${LAST##*.} + 1 ))
+          fi
+          TAG="${BASE}-en.${N}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace assembleRelease \
+            -Phideaccessibility.storeFile="$GITHUB_WORKSPACE/release.p12" \
+            -Phideaccessibility.storePassword="$KEYSTORE_PASSWORD" \
+            -Phideaccessibility.keyAlias=hideaccessibility \
+            -Phideaccessibility.versionName="${TAG#v}" \
+            -Phideaccessibility.versionCode="${{ github.run_number }}"
+
+      - name: Show the version that went into the APK
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n1)
+          "$AAPT2" dump badging "$APK" | grep '^package:'
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)
+          "$APKSIGNER" verify --print-certs "$APK"
+
+      - name: Publish release (keep only latest)
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          mkdir -p dist
+          OUT="dist/HideAccessibility-${TAG}.apk"
+          cp "$APK" "$OUT"
+          (cd dist && sha256sum "HideAccessibility-${TAG}.apk" > "HideAccessibility-${TAG}.apk.sha256")
+
+          git tag -f "$TAG" HEAD
+          git push origin "$TAG"
+
+          gh release create "$TAG" "$OUT" "dist/HideAccessibility-${TAG}.apk.sha256" \
+            --repo "${{ github.repository }}" --target HEAD \
+            --title "HideAccessibility ${TAG} (English fork)" \
+            --generate-notes
+
+          # Only the newest release/tag is kept.
+          gh release list --repo "${{ github.repository }}" --limit 100 \
+            --json tagName --jq '.[].tagName' | while read -r t; do
+              if [ -n "$t" ] && [ "$t" != "$TAG" ]; then
+                gh release delete "$t" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+              fi
+            done

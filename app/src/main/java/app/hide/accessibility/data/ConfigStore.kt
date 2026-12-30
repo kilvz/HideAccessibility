@@ -46,7 +46,7 @@ object ConfigStore {
 
     /** 通道状态，用于界面诊断展示 */
     @Volatile
-    var channelState: String = "未初始化"
+    var channelState: String = "Uninitialized"
         private set
 
     /** 框架服务已连接但 RemotePreferences 获取失败时置为 true，供界面弹出显式异常警告 */
@@ -61,7 +61,7 @@ object ConfigStore {
         if (service == null) {
             remotePrefs = null
             hasChannelError = false
-            channelState = "框架服务未绑定 → 无法读写配置"
+            channelState = "Framework service not bound → cannot read/write config"
             return false
         }
         val ok = runCatching {
@@ -72,7 +72,7 @@ object ConfigStore {
         }.onFailure {
             remotePrefs = null
             hasChannelError = true
-            channelState = "取 RemotePreferences 失败: ${it.message}"
+            channelState = "Failed to read RemotePreferences: ${it.message}"
             Log.e(Const.TAG, "getRemotePreferences failed", it)
         }.getOrDefault(false)
 

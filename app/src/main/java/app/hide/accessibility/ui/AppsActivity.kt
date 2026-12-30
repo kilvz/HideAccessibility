@@ -278,7 +278,7 @@ class AppsActivity : BaseActivity() {
         }.onFailure { toast(getString(R.string.import_failed)) }
     }
 
-    @Deprecated("framework Activity 没有 ActivityResult API，这里必须用 onActivityResult")
+    @Deprecated("framework Activity has no ActivityResult API; onActivityResult must be used here")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != Activity.RESULT_OK) return
