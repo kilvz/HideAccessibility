@@ -151,7 +151,7 @@ jobs:
           git push origin "$TAG"
 
           gh release create "$TAG" "$OUT" "dist/HideAccessibility-${TAG}.apk.sha256" \
-            --repo "${{ github.repository }}" --target HEAD \
+            --repo "${{ github.repository }}" --target main \
             --title "HideAccessibility ${TAG} (English fork)" \
             --generate-notes
 
